@@ -258,4 +258,33 @@ t('facture Stripe rattachée à un client : protégée', r.s === 409, r.s);
   const autre = await (await get('/LABORATOIREKOT_10_7236/donnees.json', { headers: { Cookie: A } })).json();
   t('… un projet sans express garde ses dates', autre.deadline === '2026-10-03T05:57:45.365Z' && !autre.express, autre.deadline);
 }
+// v91 (22/11, Podmax) : commande créée dans l'admin (Custom 20 créas, 350 €) + lien de paiement : le paiement va sur CETTE commande
+{
+  let r = await api('/api/admin/clients', A, 'POST', { marque: 'Podmax Malakoff', contact: 'Ramzi Test', email: 'ramzi@podmax-test.fr' });
+  const pid = r.d.id;
+  r = await api('/api/admin/commandes', A, 'POST', { client_id: pid, pack: 'custom', formule: 'unique', nb_creas: 20, prix: 350, nom: 'Pack Podmax', dossier: '' });
+  const kid = r.d.id;
+  r = await api('/api/admin/commandes/' + kid + '/lien-paiement', A, 'POST', {});
+  t('lien de paiement d\'une commande de l\'admin', r.s === 200 && /\/payer\/commande\/k_[A-Za-z0-9_]+\.[A-Za-z0-9_-]{10,}$/.test(r.d.url || ''), JSON.stringify(r.d));
+  const chemin = r.d.url.replace(/^https?:\/\/[^/]+/, '');
+  t('… réservé à l\'admin', (await api('/api/admin/commandes/' + kid + '/lien-paiement', '', 'POST', {})).s >= 400);
+  let avant = lignesStripe().length;
+  let rr = await get(chemin.slice(0, -3) + 'abc');
+  t('lien abîmé : message, pas de page Stripe', rr.status === 200 && /Lien invalide/.test(await rr.text()) && lignesStripe().length === avant);
+  rr = await get(chemin); const L = lignesStripe().pop();
+  t('le lien ouvre Stripe au montant de la commande (350 €, 20 créas)', rr.status === 303 && /checkout\.stripe\.com/.test(rr.headers.get('location') || '') && L['line_items[0][price_data][unit_amount]'] === '35000' && L['metadata[nb_creas]'] === '20' && L['metadata[pack]'] === 'custom', rr.status + ' ' + JSON.stringify(L).slice(0, 200));
+  t('… nommé « Pack Podmax », rattaché à la commande et au client, facture créée', L['line_items[0][price_data][product_data][name]'] === 'Pack Podmax' && L['metadata[commande_id]'] === kid && L['invoice_creation[invoice_data][metadata][commande_id]'] === kid && L['metadata[kreative_client]'] === pid && L['invoice_creation[enabled]'] === 'true', JSON.stringify(L).slice(0, 300));
+  const sess = { id: 'cs_lienpay', object: 'checkout.session', mode: 'payment', payment_status: 'paid', amount_total: 35000, customer: 'cus_podmax', customer_details: { email: 'ramzi@podmax-test.fr' },
+    metadata: { pack: 'custom', formule: 'unique', nb_creas: '20', options: '', total: '350', kreative_client: pid, commande_id: kid } };
+  await webhook({ type: 'checkout.session.completed', data: { object: sess } });
+  await webhook({ type: 'checkout.session.completed', data: { object: sess } });
+  const C = (await api('/api/admin/clients/' + pid, A)).d.commandes;
+  t('paiement reçu : toujours UNE commande, la même (nom, 20 créas, 350 €), marquée payée', C.length === 1 && C[0].id === kid && C[0].stripe_session === 'cs_lienpay' && C[0].nb_creas === 20 && C[0].prix === 350 && C[0].nom === 'Pack Podmax' && C[0].pack === 'custom', JSON.stringify(C).slice(0, 300));
+  avant = lignesStripe().length; rr = await get(chemin);
+  t('le lien d\'une commande payée : « déjà réglée », pas de 2e paiement', rr.status === 200 && /déjà réglée/.test(await rr.text()) && lignesStripe().length === avant);
+  r = await api('/api/admin/commandes/' + kid + '/lien-paiement', A, 'POST', {});
+  t('… et l\'admin ne propose plus de lien', r.s === 409, r.s);
+  const adm = fs.readFileSync(new URL('../../admin/index.html', import.meta.url), 'utf8');
+  t('admin : bouton « Lien de paiement » sur une commande pas encore payée', /data-lienpay/.test(adm) && /lien-paiement/.test(adm));
+}
 console.log('\n' + ok + ' OK, ' + ko + ' en échec');

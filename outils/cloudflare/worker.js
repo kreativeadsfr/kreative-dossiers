@@ -1101,6 +1101,10 @@ async function routerPortail(req, env, ctx, url, chemin) {
     return new Response(null, { status: 302, headers: { 'Location': '/client/', 'Cache-Control': 'no-store',
       'Set-Cookie': COOKIE_CLIENT + '=' + valeur + '; Path=/; Max-Age=' + DUREE_CLIENT_JOURS * 86400 + '; HttpOnly; Secure; SameSite=Lax' } });
   }
+  // v91 (22/11) : le lien de paiement d'une commande créée dans l'admin (projet à part, ex. Custom de 20 créas à 350 €) :
+  // la page Stripe au montant de cette commande ; le paiement est rangé sur CETTE commande (jamais une 2e commande)
+  const payerCmd = chemin.match(/^\/payer\/commande\/(k_[A-Za-z0-9_]{3,60})\.([A-Za-z0-9_-]{10,200})\/?$/);
+  if (payerCmd && req.method === 'GET') return payerCommande(env, url, payerCmd[1], payerCmd[2]);
   // v88 : bouton de l'email d'avis : l'avis est compté comme laissé, puis Trustpilot s'ouvre (même si le lien est abîmé)
   const avisLien = chemin.match(/^\/avis\/(k_[A-Za-z0-9_]{3,60})\.([A-Za-z0-9_-]{10,200})\/?$/);
   if (avisLien) {
@@ -1703,6 +1707,16 @@ async function apiAdmin(req, env, ctx, url, chemin, methode) {
     if (nom && r && r.id) await db.prepare('UPDATE commandes SET nom = ? WHERE id = ?').bind(nom, r.id).run();
     return json(r);
   }
+  // v91 (22/11) : le lien de paiement Stripe d'une commande créée ici (à envoyer au client)
+  if ((m = chemin.match(/^\/commandes\/(k_[A-Za-z0-9_]+)\/lien-paiement$/)) && methode === 'POST') {
+    const k = await db.prepare('SELECT id, formule, prix, stripe_session FROM commandes WHERE id = ?').bind(m[1]).first();
+    if (!k) return json({ erreur: 'Commande introuvable' }, 404);
+    if (k.stripe_session) return json({ erreur: 'Cette commande est déjà payée.' }, 409);
+    if (k.formule === 'mensuel') return json({ erreur: 'Le lien de paiement sert aux commandes en une fois.' }, 409);
+    if (!(Number(k.prix) > 0)) return json({ erreur: 'Indiquez d\'abord le prix de la commande (crayon).' }, 409);
+    if (!env.CLE) return json({ erreur: 'Clé du portail absente.' }, 503);
+    return json({ url: await lienPaiement(env, url, k.id) });
+  }
   // v88 (15/11) : relancer un client pour son avis Trustpilot (projet validé, pas d'avis), ou noter l'avis à la main
   if ((m = chemin.match(/^\/commandes\/(k_[A-Za-z0-9_]+)\/(relance-avis|avis-recu)$/)) && methode === 'POST') {
     const k = await db.prepare('SELECT k.*, c.email, c.contact, c.marque FROM commandes k JOIN clients c ON c.id = k.client_id WHERE k.id = ?').bind(m[1]).first();
@@ -1813,7 +1827,7 @@ async function apiAdmin(req, env, ctx, url, chemin, methode) {
     const sha = await shaMain(env).catch(() => null);
     TRAD_ERREURS = []; TRAD_MODELE = null;
     const essai = url.searchParams.has('traduction') ? (await traduire(env, ['Serait-il possible de mettre un visuel de l\'interface ?']))[0] : undefined;
-    return json({ worker: 'v90', traduction_essai: essai, traduction_modele: essai !== undefined ? TRAD_MODELE : undefined, traduction_refus: essai !== undefined && TRAD_ERREURS.length ? TRAD_ERREURS : undefined, depot_commit: sha ? sha.slice(0, 7) : null, github_jeton: gh === 200 ? 'ok' : gh === 401 ? 'REFUSÉ (jeton expiré ou révoqué)' : gh, github_derniere_lecture: DEPOT_DERNIER,
+    return json({ worker: 'v91', traduction_essai: essai, traduction_modele: essai !== undefined ? TRAD_MODELE : undefined, traduction_refus: essai !== undefined && TRAD_ERREURS.length ? TRAD_ERREURS : undefined, depot_commit: sha ? sha.slice(0, 7) : null, github_jeton: gh === 200 ? 'ok' : gh === 401 ? 'REFUSÉ (jeton expiré ou révoqué)' : gh, github_derniere_lecture: DEPOT_DERNIER,
       stockage_r2: !!env.FICHIERS, traduction_ai: !!env.AI, telegram_bot: !!env.TELEGRAM_BOT, code_fiche: !!(await codeFiche(env)) });
   }
   if (chemin === '/equipe' && methode === 'GET') {
@@ -2328,6 +2342,38 @@ function emailHtml(origine, o) {
 const echapper = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // v88 : le lien du bouton de l'email d'avis passe par le portail (avis compté comme laissé), puis ouvre Trustpilot
 const TRUSTPILOT_AVIS = 'https://www.trustpilot.com/evaluate/kreativeads.fr';
+// v91 : lien de paiement d'une commande créée dans l'admin (signé : seul Kreative le fabrique)
+async function lienPaiement(env, url, kid) { return url.origin + '/payer/commande/' + kid + '.' + (await signer(env, 'payer.' + kid)); }
+function pagePaiement(titre, texte, lien) {
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return new Response('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(titre) + ' · Kreative</title>' +
+    '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F9F6F4;font:15px/1.5 Inter,system-ui,sans-serif;color:#121212}main{background:#fff;border-radius:10px;padding:32px 28px;max-width:420px;margin:16px;box-shadow:rgba(18,18,18,.35) 0 30px 60px -50px;text-align:center}' +
+    'h1{font-size:20px;margin:16px 0 6px}p{color:#71717B;margin:0}a{display:inline-block;margin-top:20px;background:#4D94FF;color:#fff;text-decoration:none;padding:11px 18px;border-radius:10px;font-weight:500}.k{color:#121212;height:26px}.k svg{height:26px;width:auto}</style></head>' +
+    '<body><main><div class="k">' + LOGO_SVG + '</div><h1>' + esc(titre) + '</h1><p>' + esc(texte) + '</p>' + (lien ? '<a href="' + esc(lien) + '">Ouvrir mon espace</a>' : '') + '</main></body></html>',
+    { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+async function payerCommande(env, url, kid, sig) {
+  if (!env.CLE || !egal(sig, await signer(env, 'payer.' + kid))) return pagePaiement('Lien invalide', 'Ce lien de paiement est incomplet. Écrivez-nous sur WhatsApp, nous vous renvoyons le bon lien.');
+  const db = await base(env);
+  const k = await db.prepare('SELECT * FROM commandes WHERE id = ?').bind(kid).first();
+  const cl = k ? await db.prepare('SELECT * FROM clients WHERE id = ?').bind(k.client_id).first() : null;
+  if (!k || !cl || k.statut === 'annule') return pagePaiement('Lien expiré', 'Cette commande n\'existe plus. Écrivez-nous sur WhatsApp.');
+  const facture = await db.prepare('SELECT id FROM factures WHERE commande_id = ? AND montant > 0 LIMIT 1').bind(k.id).first();
+  if (k.stripe_session || facture) return pagePaiement('Commande déjà réglée', 'Merci, le paiement de cette commande est bien reçu.', url.origin + '/client/');
+  if (k.formule === 'mensuel') return pagePaiement('Paiement indisponible', 'Ce lien ne sert qu\'aux commandes en une fois. Écrivez-nous sur WhatsApp.');
+  const total = Number(k.prix) || 0;
+  if (!(total > 0) || !env.STRIPE_SECRET) return pagePaiement('Paiement indisponible', 'Écrivez-nous sur WhatsApp, nous vous envoyons un autre lien.');
+  const P = PACKS[k.pack] || PACKS.custom, nom = String(k.nom || '').trim();
+  const d = { pack: PACKS[k.pack] ? k.pack : 'custom', formule: 'unique', nb: Number(k.nb_creas) || P.creas, options: k.options ? String(k.options).split(',').filter(Boolean) : [], total,
+    nom: nom ? (/^pack\s/i.test(nom) ? nom : 'Pack ' + nom) : 'Pack ' + P.nom, description: (Number(k.nb_creas) || P.creas) + ' créatives • Livrées en 1:1, 4:5 et 9:16' };
+  const p = sessionStripe(d, { client: cl, succes: url.origin + '/client/#/merci', annule: url.origin + '/client/' });
+  p.metadata.commande_id = k.id;   // le même objet sert à la facture et au paiement
+  try {
+    const sess = await appelStripe(env, 'checkout/sessions', p);
+    await noter(db, cl.id, k.id, 'paiement', 'Lien de paiement ouvert · ' + total + ' €');
+    return new Response(null, { status: 303, headers: { 'Location': sess.url, 'Cache-Control': 'no-store' } });
+  } catch (e) { return pagePaiement('Paiement indisponible', 'Stripe ne répond pas pour le moment. Réessayez dans quelques minutes.'); }
+}
 async function lienAvis(env, url, kid) { return url.origin + '/avis/' + kid + '.' + (await signer(env, 'avis.' + kid)); }
 function emailRelanceAvis(url, k, lien) {
   const prenom = String(k.contact || '').trim().split(/\s+/)[0], projet = nomProjet(k);
@@ -3082,6 +3128,21 @@ async function paiementRecu(env, ctx, url, s) {
   let pack = PACKS[meta.pack] ? meta.pack : null;
   if (!pack && s.payment_link) { const l = packDuLien(String(s.payment_link)); if (l) pack = l.pack; }
   if (!pack) pack = Object.keys(PACKS).find(k => PACKS[k][mensuel ? 'mensuel' : 'unique'] === total) || 'custom';
+  // v91 : le lien de paiement d'une commande créée dans l'admin : le paiement va sur CETTE commande (nom, créas, brief et dossier gardés)
+  if (meta.commande_id && !mensuel) {
+    const k = await db.prepare('SELECT id FROM commandes WHERE id = ? AND client_id = ? AND stripe_session IS NULL').bind(String(meta.commande_id), cl.id).first();
+    if (k) {
+      const inv = typeof s.invoice === 'string' ? s.invoice : null;
+      await db.prepare('UPDATE commandes SET stripe_session = ?, stripe_facture = COALESCE(stripe_facture, ?), prix = ? WHERE id = ?').bind(s.id, inv, total, k.id).run();
+      await noter(db, cl.id, k.id, 'paiement', 'Paiement reçu · ' + total + ' €');
+      if (inv) {
+        await db.prepare('UPDATE factures SET commande_id = COALESCE(commande_id, ?), client_id = COALESCE(client_id, ?) WHERE stripe_id = ?').bind(k.id, cl.id, inv).run();
+        const f = await db.prepare('SELECT numero FROM factures WHERE stripe_id = ?').bind(inv).first();
+        if (f && f.numero) await numeroDeCommande(db, k.id, inv, f.numero);
+      }
+      return;
+    }
+  }
   const nb = Number(meta.nb_creas) || PACKS[pack].creas;
   const r = await creerCommande(db, { client_id: cl.id, pack, formule: mensuel ? 'mensuel' : 'unique', nb, prix: total,
     options: meta.options ? String(meta.options).split(',').filter(Boolean) : [], stripe_session: s.id,

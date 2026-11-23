@@ -1557,7 +1557,8 @@ function ecranLivraison(d) {
   if (travail) {
     const par = f => F.filter(x => x.format === f).length;
     h += '<div class="card pad"><h3 style="font-size:16px">Déposer les fichiers' + (travail.version > 1 ? ' · version ' + travail.version : '') + '</h3>' +
-      (travail.version > 1 ? '<p class="muted" style="font-size:13px;margin-top:4px">Cette version reprend tous les fichiers de la version ' + (travail.version - 1) + '. Déposez seulement ceux à changer : un PNG du même format et du même numéro (ex. _03) remplace l\'ancien, même si le nom a changé. Les autres restent tels quels.</p>' : '') +
+      (travail.version > 1 ? '<p class="muted" style="font-size:13px;margin-top:4px">' + (F.length ? 'Cette version contient seulement les fichiers commentés par Wimmov (' + F.length + '). ' : 'Wimmov n\'a rien commenté : déposez seulement les fichiers corrigés. ') +
+        'Déposez leur nouvelle version : un PNG du même format et du même numéro (ex. _03) remplace l\'ancien, même si le nom a changé. Wimmov garde la version ' + (travail.version - 1) + ' complète dans son espace, et voit la version ' + travail.version + ' avec seulement ces créas.</p>' : '') +
       '<div class="depot" id="lv-depot" style="margin-top:14px">' + i.telecharger + '<b>Glissez les PNG ici, ou cliquez pour les choisir</b><small>PNG seulement. 1080 × 1080, 1080 × 1350 et 1080 × 1920.</small><input type="file" id="lv-fichiers" multiple accept="image/png,.png" hidden></div>' +
       '<div class="envois" id="lv-envois"></div>' +
       '<div class="compte-formats">' + ['1x1', '4x5', '9x16'].map(f => '<span class="pill ' + (par(f) ? 'g' : '') + '">' + NOMS_F[f] + ' · ' + par(f) + '</span>').join('') + (par('autre') ? '<span class="pill r">Autres tailles · ' + par('autre') + '</span>' : '') + '</div>' +

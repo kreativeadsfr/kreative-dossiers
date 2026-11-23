@@ -116,13 +116,16 @@ t('l\'admin, lui, voit tout', JSON.stringify(r.d).includes('WIMMOV_'));
 
 // ---------- une nouvelle version ----------
 r = await api('/api/admin/wimmov/livraisons', A, 'POST', { dossier: l1.dossier });
-t('nouvelle version de la livraison 1 : reprend les 3 fichiers', r.s === 200 && r.d.version === 2 && r.d.fichiers.length === 3, JSON.stringify(r.d).slice(0, 200));
-await deposer(A, r.d.id, 'WIMMOV_STANDARD_01.png', 1080, 1080, '1x1');
-// corriger une livraison déjà envoyée : un PNG renommé remplace la créa du même numéro dans son format (crea=01)
-t('PNG renommé, même numéro : il remplace l\'ancien', (await get('/api/equipe/fichiers?livraison=' + r.d.id + '&format=1x1&nom=Wimmov-standard-v2-01.png&l=1080&h=1080&crea=01', { method: 'PUT', headers: { Cookie: A, 'Content-Type': 'image/png' }, body: png(1080, 1080) })).status === 200);
+// v93 (23/11, Dario) : la version 2 ne contient QUE le fichier commenté par Wimmov (la version 1 reste complète)
+const fmtC = fic.format, taille = { '1x1': [1080, 1080], '4x5': [1080, 1350], '9x16': [1080, 1920] }[fmtC];
+t('v93 : nouvelle version de la livraison 1 : seulement le fichier commenté', r.s === 200 && r.d.version === 2 && r.d.fichiers.length === 1 && r.d.fichiers[0].nom === fic.nom, JSON.stringify(r.d.fichiers.map(f => f.nom)));
+// un PNG renommé remplace la créa du même numéro dans son format (crea=01)
+t('PNG renommé, même numéro : il remplace l\'ancien', (await get('/api/equipe/fichiers?livraison=' + r.d.id + '&format=' + fmtC + '&nom=Wimmov-v2-01.png&l=' + taille[0] + '&h=' + taille[1] + '&crea=01', { method: 'PUT', headers: { Cookie: A, 'Content-Type': 'image/png' }, body: png(taille[0], taille[1]) })).status === 200);
 const v2b = (await api('/api/admin/wimmov/livraisons/' + l1.dossier, A)).d;
 const fv2 = (v2b.versions || []).find(x => x.version === 2);
-t('… toujours 3 fichiers, le 1:1 est le nouveau', fv2 && fv2.fichiers.length === 3 && fv2.fichiers.some(f => f.nom === 'Wimmov-standard-v2-01.png') && fv2.fichiers.filter(f => f.format === '1x1').length === 1, JSON.stringify(fv2 && fv2.fichiers.map(f => f.nom)));
+t('… toujours 1 fichier, le nouveau', fv2 && fv2.fichiers.length === 1 && fv2.fichiers[0].nom === 'Wimmov-v2-01.png', JSON.stringify(fv2 && fv2.fichiers.map(f => f.nom)));
+t('… le × retire un fichier du brouillon (admin)', (await api('/api/equipe/fichiers/' + fv2.fichiers[0].id, A, 'DELETE')).s === 200 && (await api('/api/admin/wimmov/livraisons/' + l1.dossier, A)).d.versions[0].fichiers.length === 0);
+await get('/api/equipe/fichiers?livraison=' + r.d.id + '&format=' + fmtC + '&nom=Wimmov-v2-01.png&l=' + taille[0] + '&h=' + taille[1] + '&crea=01', { method: 'PUT', headers: { Cookie: A, 'Content-Type': 'image/png' }, body: png(taille[0], taille[1]) });
 await api('/api/admin/wimmov/livraisons/' + r.d.id + '/envoyer', A, 'POST'); await pause(400);
 E = emails().filter(e => e.type === 'creatives');
 t('… email « nouvelle version »', /Livraison 1 : nouvelle version/.test(E[E.length - 1].sujet), E[E.length - 1].sujet);
@@ -132,8 +135,11 @@ const v3 = r.d; const nEm = emails().length;
 await get('/api/equipe/fichiers?livraison=' + v3.id + '&format=1x1&nom=WIMMOV_STANDARD_01b.png&l=1080&h=1080&crea=01', { method: 'PUT', headers: { Cookie: A, 'Content-Type': 'image/png' }, body: png(1080, 1080) });
 r = await api('/api/admin/wimmov/livraisons/' + v3.id + '/envoyer', A, 'POST', { silencieux: true }); await pause(400);
 t('mise à jour sans email : envoyée, aucun email', r.s === 200 && /sans email/.test(r.d.message) && emails().length === nEm, JSON.stringify(r.d) + ' ' + (emails().length - nEm));
-const vW = (await api('/api/client/commandes/' + k.id + '/creatives', W)).d.livraisons.filter(x => x.dossier === l1.dossier).map(x => x.version);
+const LW = (await api('/api/client/commandes/' + k.id + '/creatives', W)).d.livraisons.filter(x => x.dossier === l1.dossier), vW = LW.map(x => x.version);
 t('… Wimmov voit la version 3', vW.includes(3), JSON.stringify(vW));
+t('v93 : Wimmov garde chaque version : la 1 complète (3 fichiers), la 2 et la 3 avec seulement le fichier corrigé', [1, 2, 3].every(v => vW.includes(v)) && LW.find(x => x.version === 1).fichiers.length === 3 && LW.find(x => x.version === 2).fichiers.length === 1 && LW.find(x => x.version === 3).fichiers.length === 1, JSON.stringify(LW.map(x => x.version + ':' + x.fichiers.length)));
+const ligneW = (await api('/api/client/wimmov', W)).d.commandes[0].livraisons.find(x => x.dossier === l1.dossier);
+t('v93 : la ligne de la livraison garde le total (1 créa) et compte les corrigées', ligneW.creatives === 1 && ligneW.corrigees === 1 && ligneW.version === 3, JSON.stringify(ligneW));
 // la nouvelle version (v3) : Wimmov approuve tout et valide la livraison ; le mois continue (1 livraison sur 4)
 const v2 = (await api('/api/client/commandes/' + k.id + '/creatives', W)).d.livraisons.find(x => x.dossier === l1.dossier && x.version === 3);
 r = await api('/api/client/livraisons/' + v2.id + '/tout-approuver', W, 'POST');

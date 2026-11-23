@@ -1827,7 +1827,7 @@ async function apiAdmin(req, env, ctx, url, chemin, methode) {
     const sha = await shaMain(env).catch(() => null);
     TRAD_ERREURS = []; TRAD_MODELE = null;
     const essai = url.searchParams.has('traduction') ? (await traduire(env, ['Serait-il possible de mettre un visuel de l\'interface ?']))[0] : undefined;
-    return json({ worker: 'v92', traduction_essai: essai, traduction_modele: essai !== undefined ? TRAD_MODELE : undefined, traduction_refus: essai !== undefined && TRAD_ERREURS.length ? TRAD_ERREURS : undefined, depot_commit: sha ? sha.slice(0, 7) : null, github_jeton: gh === 200 ? 'ok' : gh === 401 ? 'REFUSÉ (jeton expiré ou révoqué)' : gh, github_derniere_lecture: DEPOT_DERNIER,
+    return json({ worker: 'v93', traduction_essai: essai, traduction_modele: essai !== undefined ? TRAD_MODELE : undefined, traduction_refus: essai !== undefined && TRAD_ERREURS.length ? TRAD_ERREURS : undefined, depot_commit: sha ? sha.slice(0, 7) : null, github_jeton: gh === 200 ? 'ok' : gh === 401 ? 'REFUSÉ (jeton expiré ou révoqué)' : gh, github_derniere_lecture: DEPOT_DERNIER,
       stockage_r2: !!env.FICHIERS, traduction_ai: !!env.AI, telegram_bot: !!env.TELEGRAM_BOT, code_fiche: !!(await codeFiche(env)) });
   }
   if (chemin === '/equipe' && methode === 'GET') {
@@ -3584,7 +3584,7 @@ async function envoyerLivraisonWimmov(env, ctx, url, db, cl, l, silencieux) {
     const lien = lienAcces(url, cl.jeton), a = [cl.email].concat(await emailsWimmov(env)).filter(Boolean);
     const envoi = (async () => { for (const x of a) await envoyerEmail(env, { type: 'creatives', a: x, marque: cl.marque, contact: cl.contact || '', lien, sujet: cl.marque + ' · ' + titre,
       html: emailHtml(url.origin, { titre: 'Bonjour' + (x === String(cl.email).toLowerCase() && cl.contact ? ' ' + String(cl.contact).trim().split(/\s+/)[0] : '') + ',',
-        paragraphes: [v2 ? 'La nouvelle version de la livraison ' + n + ' est disponible dans votre espace.' : 'Les créatives de la livraison ' + n + ' sont disponibles dans votre espace.',
+        paragraphes: [v2 ? 'Les créatives corrigées de la livraison ' + n + ' sont disponibles dans votre espace (version ' + l.version + '). La version précédente reste disponible au même endroit.' : 'Les créatives de la livraison ' + n + ' sont disponibles dans votre espace.',
           'Vos retours de la semaine se déposent au même endroit.'],
         bouton: ['Voir les créatives', lien] }) }); })();
     if (ctx && ctx.waitUntil) ctx.waitUntil(envoi); else await envoi;
@@ -3632,10 +3632,12 @@ async function commandesWimmov(env, db, clientId, pourClient) {
   return K.map(k => {
     const d = k.dossier || '', mes = L.filter(l => baseDossier(l.dossier) === d && (!pourClient || VISIBLES_CLIENT.includes(l.statut)));
     // une ligne par livraison (la dernière version visible)
-    const par = {};
-    for (const l of mes) if (!par[l.dossier]) par[l.dossier] = l;
+    const par = {}, crea = l => l.nb_1x1 || Math.round((l.nb || 0) / 3), plein = {};
+    for (const l of mes) { if (!par[l.dossier]) par[l.dossier] = l; plein[l.dossier] = Math.max(plein[l.dossier] || 0, crea(l)); }
+    // v93 : une version de corrections ne contient que les créas corrigées : la ligne garde le total de la livraison
     const livraisons = Object.values(par).map(l => ({ id: l.id, dossier: l.dossier, n: numeroLivraison(l.dossier), version: l.version, statut: l.statut,
-      envoye_le: l.envoye_le, cree_le: l.cree_le, programme_le: pourClient ? undefined : l.programme_le || null, fichiers: l.nb, creatives: l.nb_1x1 || Math.round((l.nb || 0) / 3) })).sort((a, b) => a.n - b.n);
+      envoye_le: l.envoye_le, cree_le: l.cree_le, programme_le: pourClient ? undefined : l.programme_le || null, fichiers: l.nb, creatives: plein[l.dossier] || crea(l),
+      corrigees: l.version > 1 ? (l.nb || 0) : 0 })).sort((a, b) => a.n - b.n);
     return { id: k.id, ref: k.ref, formule: k.formule, nb_creas: k.nb_creas, prix: k.prix, statut: k.statut, cree_le: k.cree_le, dossier: k.dossier,
       livraisons, livrees: livraisons.filter(l => VISIBLES_CLIENT.includes(l.statut)).reduce((s, l) => s + l.creatives, 0) };
   });
@@ -3816,9 +3818,10 @@ async function apiWimmovAdmin(env, ctx, url, chemin, methode, b) {
     const id = 'l_' + aleatoire(10), now = maintenant();
     await db.prepare('INSERT INTO livraisons (id, dossier, version, statut, cree_le) VALUES (?,?,?,?,?)').bind(id, dossier, der ? der.version + 1 : 1, 'brouillon', now).run();
     if (der) {
-      // la nouvelle version reprend les fichiers de la précédente : on ne remplace que ce qui change
-      const { results: F } = await db.prepare('SELECT * FROM fichiers WHERE livraison_id = ?').bind(der.id).all();
-      // v83 : avec les validations de Wimmov (un fichier redéposé, lui, repart à zéro)
+      // v93 (23/11, Dario) : la version N+1 ne contient QUE les fichiers que Wimmov a commentés (ceux à corriger) ;
+      // la version N reste complète dans son espace ; sans commentaire (« Corriger des fichiers »), elle part vide :
+      // Kreative dépose seulement les fichiers corrigés (un PNG du même format et du même numéro remplace l'ancien)
+      const { results: F } = await db.prepare("SELECT * FROM fichiers f WHERE f.livraison_id = ? AND EXISTS (SELECT 1 FROM commentaires c WHERE c.fichier_id = f.id AND c.role = 'client' AND COALESCE(c.interne, 0) = 0)").bind(der.id).all();
       if (F.length) await db.batch(F.map(f => db.prepare('INSERT INTO fichiers (id, livraison_id, format, nom, cle, mini, type, taille, largeur, hauteur, approuve_le, cree_le) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
         .bind('fi_' + aleatoire(12), id, f.format, f.nom, f.cle, f.mini, f.type, f.taille, f.largeur, f.hauteur, f.approuve_le || null, now)));
     }

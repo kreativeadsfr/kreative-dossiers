@@ -122,7 +122,7 @@ function ecranAccueil() {
 }
 function tableLivraisons(L) {
   return '<div class="card"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Livraison</th><th class="num w-mc">Créatives</th><th class="w-mc">Envoyée le</th><th></th></tr></thead><tbody>' +
-    L.map(l => '<tr class="clic" onclick="location.hash=\'#/creatives/' + esc(l.c.id) + '/' + l.n + '\'"><td><b>Livraison ' + l.n + (l.version > 1 ? ' · version ' + l.version : '') + '</b><span class="sub">' + esc(nomCmd(l.c)) + '</span></td>' +
+    L.map(l => '<tr class="clic" onclick="location.hash=\'#/creatives/' + esc(l.c.id) + '/' + l.n + '\'"><td><b>Livraison ' + l.n + '</b><span class="sub">' + esc(nomCmd(l.c)) + (l.version > 1 ? ' · version ' + l.version + (l.corrigees ? ' : ' + l.corrigees + ' fichier' + (l.corrigees > 1 ? 's' : '') + ' corrigé' + (l.corrigees > 1 ? 's' : '') : '') : '') + '</span></td>' +
       '<td class="num w-mc">' + (l.creatives || 0) + '</td><td class="w-mc">' + (l.envoye_le ? esc(K.dateHeure(l.envoye_le)) : 'Pas de date') + '</td>' +
       '<td class="fin"><span class="btn btn-s btn-sm">' + i.image + 'Voir</span></td></tr>').join('') + '</tbody></table></div></div>';
 }
@@ -145,11 +145,17 @@ function livraisonVue(p) {
   return { c, l, n };
 }
 // comme l'espace client normal : un tableau de toutes les livraisons, un clic ouvre la livraison
+// v93 (23/11) : chaque version reste visible : la version 1 complète, la version 2 avec seulement les créas corrigées (#/creatives/<commande>/<n>/<version>)
+function versionsDe(p) { const n = Number(p[1]) || 1; return CR.donnees ? CR.donnees.livraisons.filter(l => numero(l.dossier) === n).sort((a, b) => b.version - a.version) : []; }
 function livraisonOuverte(p) {
-  if (!CR.donnees) return null;
-  const n = Number(p[1]) || 1, par = {};
-  for (const l of CR.donnees.livraisons) if (numero(l.dossier) === n && (!par.l || par.l.version < l.version)) par.l = l;
-  return par.l || null;
+  const V = versionsDe(p), v = Number(p[2]) || 0;
+  return (v && V.find(l => l.version === v)) || V[0] || null;
+}
+function ongletsVersions(p, l) {
+  const V = versionsDe(p);
+  if (V.length < 2) return '';
+  return '<div class="rv-versions" style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px">' + V.map(x => '<a class="btn btn-sm ' + (x.id === l.id ? 'btn-p' : 'btn-s') + '" href="#/creatives/' + esc(p[0]) + '/' + (Number(p[1]) || 1) + '/' + x.version + '">Version ' + x.version +
+    ' · ' + (x.version > 1 ? (x.fichiers.length + ' fichier' + (x.fichiers.length > 1 ? 's' : '') + ' corrigé' + (x.fichiers.length > 1 ? 's' : '')) : x.fichiers.length + ' fichiers') + '</a>').join('') + '</div>';
 }
 function ecranCreatives(p) {
   if (!p[0]) {
@@ -166,10 +172,11 @@ function ecranCreatives(p) {
   if (!l) return h + '<div class="card"><div class="vide">Livraison introuvable.</div></div>';
   // la review, comme l'espace normal : commenter, approuver une par une ou tout, puis valider ou envoyer ses retours
   const enReview = l.statut === 'envoyee' && !D.apercu;
-  if (l.statut === 'review_terminee') h += '<div class="rv-note">' + i.coche + '<div><b>Retours envoyés' + (l.review_le ? ' le ' + esc(K.date(l.review_le, { year: undefined })) : '') + '.</b> Vos retours sont chez Kreative : la nouvelle version arrive ici.</div></div>';
+  if (l.statut === 'review_terminee' && l === versionsDe(p)[0]) h += '<div class="rv-note">' + i.coche + '<div><b>Retours envoyés' + (l.review_le ? ' le ' + esc(K.date(l.review_le, { year: undefined })) : '') + '.</b> Vos retours sont chez Kreative : la nouvelle version arrive ici.</div></div>';
   if (l.statut === 'approuvee') h += '<div class="rv-note">' + i.coche + '<div><b>Livraison validée.</b> Vos créatives sont définitives, téléchargez-les quand vous voulez.</div></div>';
+  h += ongletsVersions(p, l);
   return h + K.rv.grille(l, { mode: 'client', sansCompte: true, titre: nomCmd(c) + ' · Livraison ' + numero(l.dossier) + (l.version > 1 ? ' · version ' + l.version : ''),
-    sousTitre: l.fichiers.length + ' fichier' + (l.fichiers.length > 1 ? 's' : '') + ' · envoyée le ' + K.date(l.envoye_le, { month: 'long' }),
+    sousTitre: (l.version > 1 ? 'Seulement les créatives corrigées · ' : '') + l.fichiers.length + ' fichier' + (l.fichiers.length > 1 ? 's' : '') + ' · envoyée le ' + K.date(l.envoye_le, { month: 'long' }),
     actions: enReview ? '<button class="btn btn-s" data-tout-ok>' + i.coche + 'Tout approuver</button><button class="btn btn-d" data-terminer>' + i.envoi + 'Review terminée</button>' : '' });
 }
 function brancherCreatives(p) {

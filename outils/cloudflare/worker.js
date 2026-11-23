@@ -1827,7 +1827,7 @@ async function apiAdmin(req, env, ctx, url, chemin, methode) {
     const sha = await shaMain(env).catch(() => null);
     TRAD_ERREURS = []; TRAD_MODELE = null;
     const essai = url.searchParams.has('traduction') ? (await traduire(env, ['Serait-il possible de mettre un visuel de l\'interface ?']))[0] : undefined;
-    return json({ worker: 'v91', traduction_essai: essai, traduction_modele: essai !== undefined ? TRAD_MODELE : undefined, traduction_refus: essai !== undefined && TRAD_ERREURS.length ? TRAD_ERREURS : undefined, depot_commit: sha ? sha.slice(0, 7) : null, github_jeton: gh === 200 ? 'ok' : gh === 401 ? 'REFUSÉ (jeton expiré ou révoqué)' : gh, github_derniere_lecture: DEPOT_DERNIER,
+    return json({ worker: 'v92', traduction_essai: essai, traduction_modele: essai !== undefined ? TRAD_MODELE : undefined, traduction_refus: essai !== undefined && TRAD_ERREURS.length ? TRAD_ERREURS : undefined, depot_commit: sha ? sha.slice(0, 7) : null, github_jeton: gh === 200 ? 'ok' : gh === 401 ? 'REFUSÉ (jeton expiré ou révoqué)' : gh, github_derniere_lecture: DEPOT_DERNIER,
       stockage_r2: !!env.FICHIERS, traduction_ai: !!env.AI, telegram_bot: !!env.TELEGRAM_BOT, code_fiche: !!(await codeFiche(env)) });
   }
   if (chemin === '/equipe' && methode === 'GET') {
@@ -3599,12 +3599,26 @@ async function wimmovProgrammes(env, a) {
   const url = new URL(env.ORIGINE || 'https://app.kreativeads.fr');
   let n = 0;
   for (const l of results) {
-    const ch = await db.prepare('UPDATE livraisons SET programme_le = NULL WHERE id = ? AND programme_le IS NOT NULL').bind(l.id).run();
-    if (!ch.meta || ch.meta.changes !== 1) continue;
-    const r = await envoyerLivraisonWimmov(env, null, url, db, cl, l, false);
-    if (r.ok) n++;
+    // v92 (23/11) : l'heure programmée n'est plus effacée avant l'envoi : si l'envoi échoue, il est retenté au passage suivant ;
+    // deux passages en même temps ne l'envoient qu'une fois (envoyerLivraisonWimmov ne passe que d'un brouillon à « envoyée »)
+    let r = null;
+    try { r = await envoyerLivraisonWimmov(env, null, url, db, cl, l, false); } catch (e) { r = { erreur: String(e && e.message || e) }; }
+    if (r && r.ok) { n++; await prevenirKreativeWimmov(env, url, 'Livraison ' + numeroLivraison(l.dossier) + ' envoyée à Wimmov', 'La livraison ' + numeroLivraison(l.dossier) + ' programmée est partie ' + quandFr(maintenant()) + '. Hugo et les adresses ajoutées ont reçu l\'email.').catch(() => {}); }
   }
   return n;
+}
+// v92 : heure de Paris lisible (« le lundi 23 novembre à 9 h 00 »)
+function quandFr(t) {
+  const d = new Date(t), o = { timeZone: 'Europe/Paris' };
+  const jour = d.toLocaleDateString('fr-FR', { ...o, weekday: 'long', day: 'numeric', month: 'long' });
+  const [h, m] = d.toLocaleTimeString('fr-FR', { ...o, hour: '2-digit', minute: '2-digit' }).split(':');
+  return 'le ' + jour + ' à ' + Number(h) + ' h ' + m;
+}
+// v92 : un email à Kreative quand une livraison Wimmov est programmée, puis quand elle part (preuve que c'est bien enregistré)
+async function prevenirKreativeWimmov(env, url, titre, texte) {
+  const lien = url.origin + '/admin/#/wimmov';
+  return envoyerEmail(env, { type: 'wimmov_programme', a: env.EMAIL_KREATIVE || 'contact@kreativeads.fr', marque: 'Wimmov', contact: 'Kreative', lien, sujet: 'Wimmov · ' + titre,
+    html: emailHtml(url.origin, { titre, paragraphes: [texte], bouton: ['Ouvrir Wimmov dans l\'admin', lien] }) });
 }
 async function commandesWimmov(env, db, clientId, pourClient) {
   const { results: K } = await db.prepare("SELECT * FROM commandes WHERE client_id = ? AND statut != 'annule' ORDER BY cree_le DESC").bind(clientId).all();
@@ -3832,7 +3846,9 @@ async function apiWimmovAdmin(env, ctx, url, chemin, methode, b) {
       if (!(le > maintenant() + 60e3) || le > maintenant() + 90 * 864e5) return json({ erreur: 'Choisissez une date à venir (dans les 90 jours).' }, 400);
       await db.prepare('UPDATE livraisons SET programme_le = ? WHERE id = ?').bind(le, l.id).run();
       const k = await commandeDuDossier(db, l.dossier);
-      if (k) await noter(db, k.client_id, k.id, 'programme', 'Livraison ' + numeroLivraison(l.dossier) + ' programmée');
+      if (k) await noter(db, k.client_id, k.id, 'programme', 'Livraison ' + numeroLivraison(l.dossier) + ' programmée ' + quandFr(le));
+      const mail = prevenirKreativeWimmov(env, url, 'Livraison ' + numeroLivraison(l.dossier) + ' programmée', 'La livraison ' + numeroLivraison(l.dossier) + ' partira ' + quandFr(le) + ' (au quart d\'heure près). Wimmov ne voit rien d\'ici là.').catch(() => {});
+      if (ctx && ctx.waitUntil) ctx.waitUntil(mail); else await mail;
       return json({ ok: true, programme_le: le, message: 'Livraison ' + numeroLivraison(l.dossier) + ' programmée : Wimmov la recevra à l\'heure choisie.' });
     }
     const r = await envoyerLivraisonWimmov(env, ctx, url, db, cl, l, !!(b && b.silencieux === true));

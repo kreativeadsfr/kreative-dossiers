@@ -173,6 +173,11 @@ t('une livraison part à Hugo ET au media buyer', E.map(e => e.a).sort().join(',
   const vueW = JSON.stringify((await api('/api/client/wimmov', W)).d || {});
   t('… Wimmov ne la voit pas', !vueW.includes(l3.id));
   await pause(300); t('… aucun email avant l\'heure', emails().filter(e => e.type === 'creatives').length === nC3);
+  // v92 (23/11) : Kreative reçoit la preuve que l'envoi est enregistré, puis qu'il est parti
+  const P1 = emails().filter(e => e.type === 'wimmov_programme');
+  t('v92 : email à Kreative « Livraison 3 programmée » avec le jour et l\'heure', P1.length === 1 && /Livraison 3 programmée/.test(P1[0].sujet) && /partira le \w+ \d+ \w+ à \d+ h \d\d/.test(P1[0].html), JSON.stringify(P1.map(e => e.sujet)));
+  const hist = JSON.stringify((await api('/api/admin/clients/' + (await api('/api/admin/wimmov', A)).d.client.id, A)).d.activite || []);
+  t('v92 : l\'historique du client garde la programmation et son heure', /Livraison 3 programmée le \w+ \d+ \w+ à \d+ h/.test(hist), hist.slice(0, 200));
   const cron = async at => { const x = await get('/api/n8n/rappels', { method: 'POST', headers: { 'X-Kreative-Cle': sec.CLE, 'Content-Type': 'application/json' }, body: JSON.stringify({ a: at }) }); return { s: x.status, d: await x.json().catch(() => null) }; };
   r = await cron(quand - 6e4); t('le Cron avant l\'heure : rien ne part', r.d && r.d.wimmov === 0, JSON.stringify(r.d));
   r = await cron(quand + 6e4); await pause(400); t('le Cron à l\'heure : la livraison part', r.d && r.d.wimmov === 1, JSON.stringify(r.d));
@@ -180,6 +185,8 @@ t('une livraison part à Hugo ET au media buyer', E.map(e => e.a).sort().join(',
   t('… email « Livraison 3 disponible » à Hugo et au media buyer', E3.length === 2 && E3.every(e => /Livraison 3 disponible/.test(e.sujet)), JSON.stringify(E3.map(e => e.sujet)));
   ad = (await api('/api/admin/wimmov', A)).d.commandes.find(x => x.id === k.id).livraisons.find(x => x.id === l3.id);
   t('… envoyée, plus programmée', ad.statut === 'envoyee' && !ad.programme_le, JSON.stringify(ad));
+  const P2 = emails().filter(e => e.type === 'wimmov_programme');
+  t('v92 : email à Kreative « Livraison 3 envoyée à Wimmov »', P2.length === 2 && /Livraison 3 envoyée à Wimmov/.test(P2[1].sujet), JSON.stringify(P2.map(e => e.sujet)));
   r = await cron(quand + 12e4); t('… et une seule fois', r.d.wimmov === 0);
   // annuler une programmation
   const l4 = (await api('/api/admin/wimmov/livraisons', A, 'POST', { commande_id: k.id })).d;
